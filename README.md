@@ -1,4 +1,4 @@
-Apnea Detection Model (Step 1)
+<img width="3178" height="1784" alt="image" src="https://github.com/user-attachments/assets/b497b584-71fa-4053-b124-0805a83ecd1f" />Apnea Detection Model (Step 1)
 ===================================================
 스마트워치 PPG 신호 기반 실시간 숨참기(무호흡) 감지 모델 개발
 -----------------------------
@@ -77,7 +77,8 @@ python test_code.py --input_csv <ppg_green.csv> --model_path output_train/best_c
 ```
 예측 결과(```realtime_window_predictions.csv```), beat feature, 예측 구간, 요약(```summary.json```)과 시각화가 저장됩니다.
 
-![realtime result](figures/realtime_result_visualization.png)
+<img width="3180" height="1777" alt="image" src="https://github.com/user-attachments/assets/95ac4ffa-805c-4d3b-b85f-4125b0559a8a" />
+
 
 
 ## Test Data Evaluation
@@ -104,7 +105,8 @@ python chunk_accuracy_real_test.py --test_root test_data --gt_root <GT 조각 �
 - ```--check_match_only``` 를 붙이면 추론 없이 test 파일 ↔ GT 폴더 매칭 결과만 확인합니다.
 - 세션 폴더마다 예측 · 평가 상세 csv 와 그래프 2장(확률 곡선, GT 비교 타임라인)이 저장됩니다.
 
-![event timeline](figures/event_timeline_comparison.png)
+<img width="3178" height="1784" alt="image" src="https://github.com/user-attachments/assets/d0daca2d-ae4f-4ed9-aa96-323dae9aea30" />
+
 
 - 전체 결과는 ```batch_summary_per_file.csv``` (파일별), ```batch_summary_overall.json``` (pooled / macro) 에 저장되고 콘솔에 표로 출력됩니다.
 
@@ -168,6 +170,3 @@ test_data/
   - ```all_beatwise_detail.csv``` / ```all_chunkwise_detail.csv``` : 평가에 포함된 beat(청크) 전체
   - ```gt_match_table.csv```, ```test_file_selection.csv``` : test 파일 선택 및 GT 매칭 기록
   - ```<세션>/``` : 세션별 예측 csv, 평가 상세, 그래프 (```realtime_result_visualization.png```, ```event_timeline_comparison.png```)
-
-### figures
-- README 에 사용하는 결과 그림
