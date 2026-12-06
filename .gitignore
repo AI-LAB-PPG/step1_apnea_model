@@ -1,0 +1,35 @@
+# =====================================================================
+# step1_apnea_model .gitignore  (허용 목록 방식)
+#  - 기본은 "전부 무시", 아래 [3] 에 적은 파일/폴더만 GitHub 에 올라감
+#  - 새 파일을 올리고 싶으면 "!/파일이름", 폴더는 "!/폴더이름/**" 한 줄 추가
+# =====================================================================
+
+# [1] 일단 전부 무시
+*
+
+# [2] 하위 폴더 안까지 들어가서 허용 파일을 찾을 수 있게
+!*/
+
+# [3] 올릴 파일 / 폴더 목록 (앞의 / = 최상위 기준)
+!/.gitignore
+!/README.md
+!/requirements.txt
+
+# 코드
+!/train_code.py
+!/test_code.py
+!/beat_accuracy_real_test.py
+!/chunk_accuracy_real_test.py
+
+# 데이터 / 결과 폴더 (폴더 안 전부)
+!/train_data/**
+!/test_data/**
+!/output_train/**
+
+# [4] 허용 폴더 안에 있어도 올리지 않을 것 (파이썬/IDE 가 만드는 파일)
+**/__pycache__/**
+**/.ipynb_checkpoints/**
+**/.venv/**
+**/.idea/**
+**/desktop.ini
+**/Thumbs.db
