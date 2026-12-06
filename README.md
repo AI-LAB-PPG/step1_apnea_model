@@ -161,10 +161,3 @@ test_data/
 ### output_train
 - __*train_code.py*__ 결과 : 학습된 모델 ```best_c_stream_change_model.pt``` (모델 가중치 + threshold), ```cv_results.json```, ```summary.json```
 
-### output_test_beat / output_test_chunk
-- __*beat_accuracy_real_test.py*__ / __*chunk_accuracy_real_test.py*__ 결과
-  - ```batch_summary_overall.json``` : 전체 pooled / macro 지표
-  - ```batch_summary_per_file.csv``` : 세션별 지표
-  - ```all_beatwise_detail.csv``` / ```all_chunkwise_detail.csv``` : 평가에 포함된 beat(청크) 전체
-  - ```gt_match_table.csv```, ```test_file_selection.csv``` : test 파일 선택 및 GT 매칭 기록
-  - ```<세션>/``` : 세션별 예측 csv, 평가 상세, 그래프 (```realtime_result_visualization.png```, ```event_timeline_comparison.png```)
