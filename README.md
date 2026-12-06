@@ -1,4 +1,3 @@
-<img width="3178" height="1784" alt="image" src="https://github.com/user-attachments/assets/b497b584-71fa-4053-b124-0805a83ecd1f" />Apnea Detection Model (Step 1)
 ===================================================
 스마트워치 PPG 신호 기반 실시간 숨참기(무호흡) 감지 모델 개발
 -----------------------------
