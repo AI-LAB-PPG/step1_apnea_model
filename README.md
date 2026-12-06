@@ -7,7 +7,7 @@ Galaxy Watch 7 의 **PPG(green) 신호만으로 숨참기 상황을 실시간 �
 |---|---|---|
 | **Step 1** | `step1_apnea_model` (현재) | PPG 기반 apnea 감지 모델 학습 / 실시간 추론 / 정확도 평가 |
 | Step 2 | `step2_calib_model` | calibration(개인 기준 구간) 품질 판정 모델 |
-| Step 3 | `step3_final_model` | Step 2 모델로 학습 데이터 선별 → 최종 모델 학습 및 비교 |
+| Step 3 | `step3_retrain` | Step 2 모델로 학습 데이터 선별 → 최종 모델 학습 및 비교 |
 
 
 ## Train Data Preprocessing
