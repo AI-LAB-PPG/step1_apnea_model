@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-C안: reference-normal(앞 90초) 기반 streaming change/apnea detector 학습 코드
+reference-normal(앞 90초) 기반 streaming change/apnea detector 학습 코드
 
 핵심 아이디어
 - 현재 보유 train 데이터는 true continuous normal->apnea stream이 아니라
@@ -13,8 +13,6 @@ C안: reference-normal(앞 90초) 기반 streaming change/apnea detector 학습 
 - test 시에는 단일 연속 파일의 앞 90초를 reference로 사용하고,
   그 이후 전체를 streaming window로 추론.
 
-이 코드는 기존 v1.1의 beat feature 추출 로직을 최대한 보존하면서,
-multitask forecasting 대신 test 목적에 직접 맞는 binary streaming classifier로 단순화했다.
 """
 from __future__ import annotations
 
@@ -75,7 +73,7 @@ class Fiducials:
     DN: Optional[int]
     DP: Optional[int]
 
-# 0.5~8 Hz 대역통과 필터
+# 0.5~8 Hz 대역통과 필터 -> 맥파 성분만 남김
 def butter_bandpass(low: float, high: float, fs: float, order: int = 3):
     nyq = 0.5 * fs
     low_n = max(1e-6, low / nyq)
@@ -87,12 +85,12 @@ def bandpass_filter(x: np.ndarray, fs: float, low: float = 0.5, high: float = 8.
     b, a = butter_bandpass(low, high, fs, order)
     return filtfilt(b, a, x)
 
-# peak detection 임계값을 일관되게 쓰기 위함
+# 파형 진폭을 0~1로 조절 -> peak detection 임계값을 일관되게 쓰기 위함
 def normalize_minmax(x: np.ndarray) -> np.ndarray:
     mn, mx = np.nanmin(x), np.nanmax(x)
     return (x - mn) / (mx - mn) if (mx - mn) > 1e-12 else np.zeros_like(x)
 
-
+# 미분값 구해서 부호가 바뀌는 인텍스 반환 -> FO 추출할 때 사용
 def zero_crossings(x: np.ndarray) -> np.ndarray:
     s = np.sign(x)
     return np.where(np.diff(s) != 0)[0]
@@ -122,7 +120,7 @@ def refine_sp_indices(ppg_norm: np.ndarray, peaks: np.ndarray, fs: float, window
         refined.append(i1 + int(np.nanargmax(ppg_norm[i1:i2])))
     return np.array(refined, dtype=int)
 
-
+# SP 이전 최대 0.6초에서 미분값이 음수->양수로 바뀌는 마지막 지점
 def find_onset_before_peak(ppg_norm, ppg_diff, i_peak, fs, search_sec=0.6):
     i0 = int(max(0, i_peak - search_sec * fs))
     seg = ppg_diff[i0:i_peak + 1]
@@ -132,17 +130,17 @@ def find_onset_before_peak(ppg_norm, ppg_diff, i_peak, fs, search_sec=0.6):
         return int(cand[-1])
     return int(i0 + int(np.nanargmin(ppg_norm[i0:i_peak + 1])))
 
-
+# SP 이후 약 0.06~0.40초 탐색
 def find_notch_after_peak(ppg_norm, i_peak, fs, search_lo=0.06, search_hi=0.40):
     i1 = i_peak + int(search_lo * fs)
     i2 = min(len(ppg_norm) - 1, i_peak + int(search_hi * fs))
     if i1 >= i2:
         return None
-    inv = -ppg_norm[i1:i2]
+    inv = -ppg_norm[i1:i2] # 파형에 마이너스를 붙여 골을 봉우리로 바꾸고 첫 번째 후보 선택
     mins, _ = find_peaks(inv, prominence=0.005)
     return int(i1 + mins[0]) if mins.size > 0 else None
 
-
+# 시간순 정렬해 FO->SP->DN 순서를 잘 따르는지 확인
 def _check_fiducial_order(fid: Fiducials) -> bool:
     points = [(n, v) for n, v in [("FO", fid.FO), ("SP", fid.SP), ("DN", fid.DN), ("DP", fid.DP)] if v is not None]
     order = ["FO", "SP", "DN", "DP"]
@@ -154,7 +152,7 @@ def _check_fiducial_order(fid: Fiducials) -> bool:
         prev = curr
     return True
 
-# 물리적으로 말이 안 되는 fiducial 제거
+# 물리적으로 말이 안 되는 fiducial 제거 (DP = None)
 def clean_fiducials(fid: Fiducials, fs: float) -> Fiducials:
     c = Fiducials(FO=fid.FO, SP=fid.SP, DN=fid.DN, DP=fid.DP)
     if c.FO is not None and c.SP is not None and (c.SP - c.FO) / fs < 0.08:
@@ -169,14 +167,14 @@ def clean_fiducials(fid: Fiducials, fs: float) -> Fiducials:
             c.DN = None
     return c
 
-# DN 검증 과정
+# DN 검증 과정 (DN 주변에서 DN 값이 지역 최솟값인지 확인)
 def _is_local_minimum(ppg, idx, window_samples=3):
     if idx is None:
         return False
     start, end = max(0, idx - window_samples), min(len(ppg), idx + window_samples + 1)
     return ppg[idx] <= np.min(ppg[start:end]) * 1.05
 
-
+# QI beat 품질 검사
 def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float, rr_s: float = np.nan) -> float:
     if fid.FO is None or fid.SP is None or not _check_fiducial_order(fid):
         return 0.0
@@ -201,7 +199,7 @@ def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float, 
         score -= 0.4
     return max(0.0, float(score))
 
-# 전체 beat 추출 파이프라인
+# 전체 beat 추출 파이프라인 (윈시 PPG 1차원 배열 -> 박동별 특징 DataFrame으로 변경)
 def process_raw_to_beat_table(raw: np.ndarray, fs: float = FS) -> pd.DataFrame:
     raw = np.asarray(raw, dtype=float)
     raw = raw[np.isfinite(raw)]
@@ -300,14 +298,14 @@ def impute_beat_table(beat_df: pd.DataFrame, feature_cols: List[str], thresh: in
         df[col] = impute_column_short(df[col].to_numpy(float), thresh)
     return df
 
-# 모델 입력 형태로 변환
+# 모델 입력 형태로 변환 (박동 표를 shape=(박동수, 5), dtype=float32 배열로 변환)
 def beat_table_to_seq(beat_df: pd.DataFrame) -> np.ndarray:
     if beat_df.empty or len(beat_df) < 5:
         return np.empty((0, len(BEAT_FEATURES)), dtype=np.float32)
     beat_df = impute_beat_table(beat_df, BEAT_FEATURES, thresh=SHORT_GAP_THRESH)
     return beat_df[BEAT_FEATURES].to_numpy(dtype=np.float32)
 
-
+# CSV -> 박동 DataFrame -> 결측 보간 -> (B,5) 배열
 def file_to_beat_sequence(csv_path: str, fs: float = FS) -> np.ndarray:
     return beat_table_to_seq(process_file_to_beat_table(csv_path, fs=fs))
 
@@ -333,7 +331,7 @@ def session_num_from_name(name: str) -> Optional[int]:
     m = re.search(r"(base|apnea)(\d+)\.csv$", name)
     return int(m.group(2)) if m else None
 
-
+# ex: N=1이면 reference=base1, normal query=base2/base3…, apnea query=apnea1.
 def scan_subject_sessions(data_root: str) -> List[Dict]:
     root = Path(data_root)
     specs = []
@@ -381,7 +379,7 @@ class TrainSample:
     group_id: str
     meta: Dict
 
-
+# 샘플 목록과 증강 여부 저장
 class WindowDataset(Dataset):
     def __init__(self, samples: List[TrainSample], augment: bool = False):
         self.samples = samples
@@ -390,6 +388,7 @@ class WindowDataset(Dataset):
     def __len__(self):
         return len(self.samples)
 
+    # 학습 중에만 입력 특징을 조금씩 바꿔 다양한 상황에 적응하도록 함
     def _augment(self, x: np.ndarray) -> np.ndarray:
         out = x.copy()
         # feature-wise mild scale
@@ -412,11 +411,13 @@ class WindowDataset(Dataset):
         x = self._augment(s.x) if self.augment else s.x
         return torch.from_numpy(x), torch.tensor(s.y, dtype=torch.float32), s.meta
 
+# 입력 투영/위치 임베딩/encoder/mask/분류기 만듦
 class CausalTransformerBinary(nn.Module):
     def __init__(self, input_dim: int = 5, d_model: int = 64, nhead: int = 4, num_layers: int = 2, dropout: float = 0.2, context_len: int = 20):
         super().__init__()
         self.input_proj = nn.Linear(input_dim, d_model) # Linear 5 -> 64
         self.pos_emb = nn.Embedding(context_len, d_model) # 각 시점에 위치 정보 더하기
+        # 기본 d_model=64, nhead=4이면 head 당 16차원, 내부 feedforward 폭은 256
         layer = nn.TransformerEncoderLayer(
             d_model=d_model,
             nhead=nhead,
@@ -425,8 +426,10 @@ class CausalTransformerBinary(nn.Module):
             batch_first=True,
         )
         self.encoder = nn.TransformerEncoder(layer, num_layers=num_layers)
+        # 대각선 위=미래 위치에 -inf, 나머지=0. sttention softmax에서 미래 위치의 가중치를 0으로 만듦
         causal = torch.triu(torch.full((context_len, context_len), float("-inf")), diagonal=1)
         self.register_buffer("causal_mask", causal)
+        # 64->64->ReLU->Dropout->1. 마지막 값은 숨참기 logit이며 sigmoid 학습 손실 내부/평가 함수에서 적용
         self.head = nn.Sequential(
             nn.Linear(d_model, d_model),
             nn.ReLU(),
@@ -434,6 +437,8 @@ class CausalTransformerBinary(nn.Module):
             nn.Linear(d_model, 1),
         )
 
+    # 배치 입력 x=(B,L,5) → 투영/위치정보=(B,L,64) → encoder=(B,L,64)
+    # → 마지막 위치만 선택=(B,64) → 분류기=(B,1) → squeeze=(B,)
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         n = x.shape[1]
         pos = torch.arange(n, device=x.device)
@@ -464,6 +469,7 @@ def build_train_samples(data_root: str, context_len: int, step: int, fs: float =
                 continue
             qn = normalize_seq(q, mu, sd)
             stream = np.concatenate([ref_norm, qn], axis=0)
+            # t=boundary부터 시작함. 첫 x는query를 포함X -> 수정할 필요 있음
             for t in range(max(context_len, boundary), len(stream) + 1, step):
                 x = stream[t - context_len:t]
                 samples.append(TrainSample(
@@ -508,6 +514,8 @@ def build_train_samples(data_root: str, context_len: int, step: int, fs: float =
 #---------------------------------------------------
 # 학습 루프
 #---------------------------------------------------
+# Dataset의 개별 샘플을 배치로 묶음
+# (B개의 (L,5)) → xs=(B,L,5), B개의 스칼라 → ys=(B,).
 def collate_fn(batch):
     xs = torch.stack([b[0] for b in batch], dim=0)
     ys = torch.stack([b[1] for b in batch], dim=0)
@@ -575,8 +583,11 @@ def train_one_fold(train_samples: List[TrainSample], val_samples: List[TrainSamp
         context_len=args.context_len,
     ).to(device)
 
+    # sigmoid와 이진 cross entropy를 결합
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    # 역전파 grdient를 이용해 가중치를 수정하며 weight_decay로 가중치 크기에 규제를 줌
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    # 설정된 전체 epochs에 맞춰 학습들을 cosine 극선으로 낮춤. early stopping이면 중감에 끝남
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
 
     best = {"f1": -1.0}
@@ -663,6 +674,7 @@ def main():
         val_samples = [samples[i] for i in va_idx]
         best = train_one_fold(train_samples, val_samples, args, fold_idx, device)
         fold_results.append({k: v for k, v in best.items() if k != "state_dict"})
+        # 최고 검즏 F1을 낸 fold 하나를 선택
         if best_overall is None or best["f1"] > best_overall["f1"]:
             best_overall = best
 
@@ -684,6 +696,7 @@ def main():
             "note": "Trained on synthetic streams: ref baseN + query(base continuation/apnea)",
         },
     }
+    # 가장 좋은 단일 fold 모델 저장
     torch.save(ckpt, os.path.join(args.outdir, "best_c_stream_change_model.pt"))
 
     summary = {
