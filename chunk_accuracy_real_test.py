@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-Realtime-style C안 test code
+Realtime-style test code
 
-수정 포인트
 - 앞 90초 calibration으로 ref_mu/ref_sd 계산
 - 이후 query 구간은 실시간 sample/packet처럼 순차 처리
 - 새 beat가 생길 때마다 최근 context_len=20 beat로 모델 추론
@@ -73,8 +72,8 @@ SHORT_GAP_THRESH = 3
 BEAT_FEATURES = ["FO_SP_s", "Downstroke_vel", "HR_bpm", "RR_s", "QI"]
 
 # calibration(offline)과 query(realtime)에 동일하게 적용하는 RR sanity check 기준
-REF_QUERY_MIN_RR_SEC = 0.30
-REF_QUERY_MAX_RR_SEC = 2.00
+RR_MIN_SEC = 0.30
+RR_MAX_SEC = 2.00
 
 
 # ============================================================
@@ -229,7 +228,7 @@ def _is_local_minimum(ppg, idx, window_samples=3):
     return ppg[idx] <= np.min(ppg[start:end]) * 1.05
 
 
-def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) -> float:
+def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float, rr_s: float = np.nan) -> float:
     if fid.FO is None or fid.SP is None or not _check_fiducial_order(fid):
         return 0.0
     score = 1.0
@@ -246,6 +245,11 @@ def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) 
         score -= 0.05
     if fid.DN is not None and not _is_local_minimum(ppg_norm, fid.DN, int(0.04 * fs)):
         score -= 0.2
+    # RR 타당성 체크: beat 자체(FO/SP/DN) 모양이 멀쩡해도, 이전 SP와의 간격이
+    # 생리적으로 말이 안 되면(missed beat로 RR이 너무 길거나, spurious peak로 너무 짧음)
+    # 이 SP를 그대로 믿을 수 없다는 뜻이므로 QI를 깎는다.
+    if np.isfinite(rr_s) and not (RR_MIN_SEC <= rr_s <= RR_MAX_SEC):
+        score -= 0.4
     return max(0.0, float(score))
 
 
@@ -256,8 +260,8 @@ def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) 
 def process_raw_to_beat_table_offline(
     raw: np.ndarray,
     fs: float = FS,
-    min_rr_sec: float = REF_QUERY_MIN_RR_SEC,
-    max_rr_sec: float = REF_QUERY_MAX_RR_SEC,
+    min_rr_sec: float = RR_MIN_SEC,
+    max_rr_sec: float = RR_MAX_SEC,
 ) -> pd.DataFrame:
     raw = np.asarray(raw, dtype=float)
     raw = raw[np.isfinite(raw)]
@@ -288,6 +292,7 @@ def process_raw_to_beat_table_offline(
             return max(0.0, (b - a) / fs) if (a is not None and b is not None) else np.nan
 
         fo_sp_s = tdiff(fid.FO, fid.SP)
+        sp_dn_s = tdiff(fid.SP, fid.DN)
 
         amp_sp = (
             float(ppg_norm[fid.SP] - ppg_norm[fid.FO])
@@ -301,15 +306,23 @@ def process_raw_to_beat_table_offline(
             else np.nan
         )
 
+        rr_raw_for_qi = (
+            np.nan
+            if prev_sp is None
+            else (fid.SP - prev_sp) / fs
+        )
+
         qi = quality_index(
             fid,
             {
                 "FO_SP_time_s": fo_sp_s,
+                "SP_DN_time_s": sp_dn_s,
                 "Amp_SP": amp_sp,
                 "Downstroke_vel": dn_v,
             },
             ppg_norm,
             fs,
+            rr_s=rr_raw_for_qi,
         )
 
         rr_s = np.nan if prev_sp is None else (fid.SP - prev_sp) / fs
@@ -643,6 +656,7 @@ class RealtimeBeatExtractor:
                 return max(0.0, (b - a) / self.fs) if (a is not None and b is not None) else np.nan
 
             fo_sp_s = tdiff(fid.FO, fid.SP)
+            sp_dn_s = tdiff(fid.SP, fid.DN)
 
             amp_sp = (
                 float(ppg_norm[fid.SP] - ppg_norm[fid.FO])
@@ -656,15 +670,23 @@ class RealtimeBeatExtractor:
                 else np.nan
             )
 
+            rr_raw_for_qi = (
+                np.nan
+                if self.prev_sp_global is None
+                else (sp_global - self.prev_sp_global) / self.fs
+            )
+
             qi = quality_index(
                 fid,
                 {
                     "FO_SP_time_s": fo_sp_s,
+                    "SP_DN_time_s": sp_dn_s,
                     "Amp_SP": amp_sp,
                     "Downstroke_vel": dn_v,
                 },
                 ppg_norm,
                 self.fs,
+                rr_s=rr_raw_for_qi,
             )
 
             rr_s = (
@@ -673,7 +695,7 @@ class RealtimeBeatExtractor:
                 else (sp_global - self.prev_sp_global) / self.fs
             )
 
-            # ✅ RR sanity check: 너무 가까운 가짜 peak / 너무 먼 peak 제거
+            # RR sanity check: 너무 가까운 가짜 peak / 너무 먼 peak 제거
             if self.prev_sp_global is not None:
                 if not np.isfinite(rr_s):
                     rr_s = np.nan
@@ -1424,7 +1446,7 @@ def evaluate_chunkwise(
     for g in gt_segments:
         names = [g.name] + ([f"{g.name}_after"] if g.label == 1 else [])
         for nm in names:
-            m = ev["gt_segments"].str.split(",").apply(lambda xs, nm=nm: nm in xs) if len(ev) else pd.Series([], dtype=bool)
+            m = ev["gt_segments"].str.split(",").apply(lambda xs, target=nm: target in xs) if len(ev) else pd.Series([], dtype=bool)
             sub = ev[m] if len(ev) else ev
             n_c = int(len(sub))
             n_ok = int((sub["gt_label"] == sub["pred_label"]).sum()) if n_c else 0
@@ -1923,8 +1945,8 @@ def run_single(
         fs=FS,
         rolling_seconds=args.rolling_seconds,
         safe_margin_seconds=args.safe_margin_seconds,
-        min_rr_sec=REF_QUERY_MIN_RR_SEC,
-        max_rr_sec=REF_QUERY_MAX_RR_SEC,
+        min_rr_sec=RR_MIN_SEC,
+        max_rr_sec=RR_MAX_SEC,
     )
 
     # ------------------------------------------------------------
@@ -1984,7 +2006,7 @@ def run_single(
         "packet_size": args.packet_size,
         "rolling_seconds": args.rolling_seconds,
         "safe_margin_seconds": args.safe_margin_seconds,
-        "rr_check_sec": [REF_QUERY_MIN_RR_SEC, REF_QUERY_MAX_RR_SEC],
+        "rr_check_sec": [RR_MIN_SEC, RR_MAX_SEC],
         "threshold_from_train": threshold_from_train,
         "hi": detector.hi,
         "lo": detector.lo,

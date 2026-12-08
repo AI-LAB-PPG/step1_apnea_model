@@ -2,9 +2,8 @@
 # -*- coding: utf-8 -*-
 
 """
-Realtime-style C안 test code
+Realtime-style test code
 
-수정 포인트
 - 앞 90초 calibration으로 ref_mu/ref_sd 계산
 - 이후 query 구간은 실시간 sample/packet처럼 순차 처리
 - 새 beat가 생길 때마다 최근 context_len=20 beat로 모델 추론
@@ -36,8 +35,8 @@ FS = 25.0
 SHORT_GAP_THRESH = 3
 BEAT_FEATURES = ["FO_SP_s", "Downstroke_vel", "HR_bpm", "RR_s", "QI"]
 
-REF_QUERY_MIN_RR_SEC = 0.30
-REF_QUERY_MAX_RR_SEC = 2.00
+RR_MIN_SEC = 0.30
+RR_MAX_SEC = 2.00
 
 
 # ============================================================
@@ -47,7 +46,7 @@ REF_QUERY_MAX_RR_SEC = 2.00
 def ensure_dir(path: str):
     os.makedirs(path, exist_ok=True)
 
-
+# 신호 처리
 def butter_bandpass(low: float, high: float, fs: float, order: int = 3):
     nyq = 0.5 * fs
     low_n = max(1e-6, low / nyq)
@@ -57,13 +56,11 @@ def butter_bandpass(low: float, high: float, fs: float, order: int = 3):
 
 def bandpass_filter(x: np.ndarray, fs: float, low: float = 0.5, high: float = 8.0, order: int = 3) -> np.ndarray:
     b, a = butter_bandpass(low, high, fs, order)
-
     if len(x) < 30:
         return x.astype(float)
-
     return filtfilt(b, a, x)
 
-
+# 파형의 1백분위수와 99백분위수를 기준으로 (x-lo)/(hi-lo)를 계산한 후 0~1로 자름
 def robust_minmax(x: np.ndarray, p_low: float = 1.0, p_high: float = 99.0) -> np.ndarray:
     x = np.asarray(x, dtype=float)
 
@@ -122,29 +119,23 @@ def find_onset_before_peak(ppg_norm, ppg_diff, i_peak, fs, search_sec=0.6):
     i0 = int(max(0, i_peak - search_sec * fs))
     seg = ppg_diff[i0:i_peak + 1]
     zc = zero_crossings(seg)
-
     cand = [
         i0 + k
         for k in zc
         if k < len(seg) - 1 and seg[k] < 0 <= seg[k + 1]
     ]
-
     if cand:
         return int(cand[-1])
-
     return int(i0 + int(np.nanargmin(ppg_norm[i0:i_peak + 1])))
 
 
 def find_notch_after_peak(ppg_norm, i_peak, fs, search_lo=0.06, search_hi=0.40):
     i1 = i_peak + int(search_lo * fs)
     i2 = min(len(ppg_norm) - 1, i_peak + int(search_hi * fs))
-
     if i1 >= i2:
         return None
-
     inv = -ppg_norm[i1:i2]
     mins, _ = find_peaks(inv, prominence=0.005)
-
     return int(i1 + mins[0]) if mins.size > 0 else None
 
 
@@ -154,16 +145,13 @@ def _check_fiducial_order(fid: Fiducials) -> bool:
         for n, v in [("FO", fid.FO), ("SP", fid.SP), ("DN", fid.DN), ("DP", fid.DP)]
         if v is not None
     ]
-
     order = ["FO", "SP", "DN", "DP"]
     prev = -1
-
     for name, _ in sorted(points, key=lambda x: x[1]):
         curr = order.index(name)
         if curr <= prev:
             return False
         prev = curr
-
     return True
 
 # 물리적으로 말이 안 되는 fiducial 제거
@@ -191,7 +179,7 @@ def _is_local_minimum(ppg, idx, window_samples=3):
     return ppg[idx] <= np.min(ppg[start:end]) * 1.05
 
 
-def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) -> float:
+def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float, rr_s: float = np.nan) -> float:
     if fid.FO is None or fid.SP is None or not _check_fiducial_order(fid):
         return 0.0
     score = 1.0
@@ -208,8 +196,12 @@ def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) 
         score -= 0.05
     if fid.DN is not None and not _is_local_minimum(ppg_norm, fid.DN, int(0.04 * fs)):
         score -= 0.2
+    # RR 타당성 체크: beat 자체(FO/SP/DN) 모양이 멀쩡해도, 이전 SP와의 간격이
+    # 생리적으로 말이 안 되면(missed beat로 RR이 너무 길거나, spurious peak로 너무 짧음)
+    # 이 SP를 그대로 믿을 수 없다는 뜻이므로 QI를 깎는다.
+    if np.isfinite(rr_s) and not (RR_MIN_SEC <= rr_s <= RR_MAX_SEC):
+        score -= 0.4
     return max(0.0, float(score))
-
 
 # ============================================================
 # calibration 90초용 offline beat feature 추출
@@ -218,8 +210,8 @@ def quality_index(fid: Fiducials, feats: Dict, ppg_norm: np.ndarray, fs: float) 
 def process_raw_to_beat_table_offline(
     raw: np.ndarray,
     fs: float = FS,
-    min_rr_sec: float = REF_QUERY_MIN_RR_SEC,
-    max_rr_sec: float = REF_QUERY_MAX_RR_SEC,
+    min_rr_sec: float = RR_MIN_SEC,
+    max_rr_sec: float = RR_MAX_SEC,
 ) -> pd.DataFrame:
     raw = np.asarray(raw, dtype=float)
     raw = raw[np.isfinite(raw)]
@@ -250,6 +242,7 @@ def process_raw_to_beat_table_offline(
             return max(0.0, (b - a) / fs) if (a is not None and b is not None) else np.nan
 
         fo_sp_s = tdiff(fid.FO, fid.SP)
+        sp_dn_s = tdiff(fid.SP, fid.DN)
 
         amp_sp = (
             float(ppg_norm[fid.SP] - ppg_norm[fid.FO])
@@ -263,15 +256,23 @@ def process_raw_to_beat_table_offline(
             else np.nan
         )
 
+        rr_raw_for_qi = (
+            np.nan
+            if prev_sp is None
+            else (fid.SP - prev_sp) / fs
+        )
+
         qi = quality_index(
             fid,
             {
                 "FO_SP_time_s": fo_sp_s,
+                "SP_DN_time_s": sp_dn_s,
                 "Amp_SP": amp_sp,
                 "Downstroke_vel": dn_v,
             },
             ppg_norm,
             fs,
+            rr_s=rr_raw_for_qi,
         )
 
         rr_s = np.nan if prev_sp is None else (fid.SP - prev_sp) / fs
@@ -605,6 +606,7 @@ class RealtimeBeatExtractor:
                 return max(0.0, (b - a) / self.fs) if (a is not None and b is not None) else np.nan
 
             fo_sp_s = tdiff(fid.FO, fid.SP)
+            sp_dn_s = tdiff(fid.SP, fid.DN)
 
             amp_sp = (
                 float(ppg_norm[fid.SP] - ppg_norm[fid.FO])
@@ -617,16 +619,23 @@ class RealtimeBeatExtractor:
                 if (fid.SP is not None and fid.DN is not None and fid.DN > fid.SP)
                 else np.nan
             )
+            rr_raw_for_qi = (
+                np.nan
+                if self.prev_sp_global is None
+                else (sp_global - self.prev_sp_global) / self.fs
+            )
 
             qi = quality_index(
                 fid,
                 {
                     "FO_SP_time_s": fo_sp_s,
+                    "SP_DN_time_s": sp_dn_s,
                     "Amp_SP": amp_sp,
                     "Downstroke_vel": dn_v,
                 },
                 ppg_norm,
                 self.fs,
+                rr_s=rr_raw_for_qi,
             )
 
             rr_s = (
@@ -635,7 +644,7 @@ class RealtimeBeatExtractor:
                 else (sp_global - self.prev_sp_global) / self.fs
             )
 
-            # ✅ RR sanity check: 너무 가까운 가짜 peak / 너무 먼 peak 제거
+            # RR sanity check: 너무 가까운 가짜 peak / 너무 먼 peak 제거
             if self.prev_sp_global is not None:
                 if not np.isfinite(rr_s):
                     rr_s = np.nan
@@ -990,8 +999,8 @@ def main():
         fs=FS,
         rolling_seconds=args.rolling_seconds,
         safe_margin_seconds=args.safe_margin_seconds,
-        min_rr_sec=REF_QUERY_MIN_RR_SEC,
-        max_rr_sec=REF_QUERY_MAX_RR_SEC,
+        min_rr_sec=RR_MIN_SEC,
+        max_rr_sec=RR_MAX_SEC,
     )
 
     # ------------------------------------------------------------
