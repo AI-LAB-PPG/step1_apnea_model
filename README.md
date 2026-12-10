@@ -17,6 +17,8 @@ __*train_code.py*__ 는 스마트워치로 수집한 25 Hz PPG 데이터 중 정
 - SP 검출 : 최소 간격 ```0.45 s```, 신호 IQR 에 비례하는 적응형 prominence 로 피크를 찾고 ```±0.08 s``` 안의 최댓값으로 위치 보정
 - FO(발 시작점) · DN(dicrotic notch) 검출 후 순서가 맞지 않거나 간격이 비정상인 fiducial 은 제거
 - 생리적으로 불가능한 RR 간격(```0.30 s``` 미만 / ```2.00 s``` 초과)은 RR·HR 값을 버리고 품질 점수를 깎음
+<img width="980" height="803" alt="image" src="https://github.com/user-attachments/assets/9e1828e6-2b4e-4755-9fe2-e9c88658932c" />
+
 
 beat 마다 아래 **5개 feature** 를 계산합니다.
 
