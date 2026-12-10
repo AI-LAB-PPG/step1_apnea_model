@@ -112,7 +112,7 @@ python chunk_accuracy_real_test.py --test_root test_data --gt_root <GT 조각 �
 
 
 ## Results
-최종 test 셋(17명, 31 session — 학습에 사용하지 않은 사람, 남 35%, 누움:서있음 pair 58:42)에서의 결과입니다.
+최종 test 셋(45명, 82 session — 학습에 사용하지 않은 사람, 남 11명, 누움:서있음 pair 53:48)에서의 결과입니다.
 
 | 평가 단위 | Accuracy | Balanced Acc | Recall | Specificity | Precision | F1   |
 |---|----------|--------------|--------|-------------|-----------|------|
